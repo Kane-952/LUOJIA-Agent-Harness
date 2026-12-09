@@ -1,0 +1,18 @@
+name: luojia-harness
+services:
+  mongo:
+    image: mongo:7.0
+    ports: ["127.0.0.1:27017:27017"]
+    volumes: ["mongo:/data/db"]
+  redis:
+    image: redis:7.2
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: ["redis:/data"]
+  milvus:
+    build: ./infra/milvus-lite
+    ports: ["127.0.0.1:19530:19530"]
+    volumes: ["vectors:/var/lib/luojia"]
+volumes:
+  mongo:
+  redis:
+  vectors:

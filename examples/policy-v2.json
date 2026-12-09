@@ -1,0 +1,9 @@
+{
+  "department": "academic", "policy": "sample-registration", "version": "v2", "previous": "v1",
+  "title": "示例学院课程登记办法（虚构）", "source": "示例制度汇编/课程登记/v2",
+  "effective": "2025-01-01T00:00:00Z",
+  "clauses": [
+    {"number": "第一条", "text": "课程登记的咨询分机为 3208。"},
+    {"number": "第二条", "text": "申请人应提交课程登记表和学生证复印件。"}
+  ]
+}

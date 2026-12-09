@@ -1,0 +1,21 @@
+{
+  "name": "luojia-agent-harness",
+  "version": "1.0.0",
+  "description": "LUOJIA campus policy agent harness",
+  "engines": { "node": ">=22.19.0" },
+  "scripts": {
+    "start": "node --env-file=.env src/main.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:live": "node --env-file=.env test/live.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@zilliz/milvus2-sdk-node": "3.0.11",
+    "mongodb": "7.10.0",
+    "redis": "6.4.0",
+    "zod": "4.6.7"
+  },
+  "private": true
+}
