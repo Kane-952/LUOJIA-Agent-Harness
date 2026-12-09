@@ -10,14 +10,25 @@ LUOJIA 是面向校内制度的问答服务。学生可以按部门查询办理�
 
 ## 快速开始
 
-在仓库根目录运行以下命令。需要 Node.js 22.19+、Python 3.10+ 和支持 Chat Completions 的模型 API。
+问答 API、检索、制度版本管理和反馈发布由 Python/FastAPI 实现。调用模型时，Python 通过标准输入输出连接 pi SDK，各节点的提示词、输出校验和超时控制由 Python 管理。[问答入口](luojia/api.py) · [pi 适配器](runtime/pi.mjs)
+
+在仓库根目录运行以下命令。需要 Python 3.10+、Node.js 22.19+ 和支持 Chat Completions 的模型 API。
 
 ### 1. 配置服务与身份
 
+创建 Python 虚拟环境。
+
 ```sh
+python -m venv .venv
+```
+
+在 Windows PowerShell 中运行 `.\.venv\Scripts\Activate.ps1`，在 Linux 的 Bash 中运行 `source .venv/bin/activate`。安装主服务依赖与 pi SDK，然后生成访问身份。
+
+```sh
+python -m pip install -r requirements.txt
 npm ci
 cp .env.example .env
-node examples/identity.mjs
+python examples/identity.py
 ```
 
 脚本生成一个可访问 `academic` 部门的演示管理员身份。用输出的 `PRINCIPALS_JSON=...` 替换 `.env` 中的同名配置，保留 Bearer token 用于调用接口。按模型服务商提供的值填写 `PI_BASE_URL`、`PI_MODEL` 和 `PI_API_KEY`。[配置模板](.env.example)
@@ -26,19 +37,18 @@ node examples/identity.mjs
 
 ```sh
 docker compose up -d --build
-python -m venv .venv
 ```
 
 Compose 启动 MongoDB、Redis 和 Milvus Lite。使用已有数据库时，可直接在 `.env` 中设置 `MONGO_URL`、`REDIS_URL` 和 `MILVUS_ADDRESS`，跳过 Compose。
 
-在 Windows PowerShell 中运行 `.\.venv\Scripts\Activate.ps1`，在 Linux 的 Bash 中运行 `source .venv/bin/activate`。然后启动检索模型服务，首次运行会下载 BGE 编码器和 CrossEncoder 重排模型。
+在已激活的虚拟环境中启动检索模型服务。首次运行会下载 BGE 编码器和 CrossEncoder 重排模型。
 
 ```sh
 python -m pip install -r models/requirements.txt
 python -m uvicorn models.service:app --host 127.0.0.1 --port 8763
 ```
 
-在另一个终端执行 `npm start`，问答 API 默认监听 `http://127.0.0.1:8787`。
+在另一个终端激活同一虚拟环境，执行 `python -m luojia`，问答 API 默认监听 `http://127.0.0.1:8787`。
 
 ### 3. 发布制度并提问
 
@@ -68,15 +78,15 @@ flowchart LR
     R --> A["Answer<br/>选择条款"] --> V["Verify<br/>复核与版本校验"]
 ```
 
-**检索与引用。** Harness 先校验用户身份和部门权限。pi Agent Runtime 结合术语表和会话实体改写查询，例如将“保研”扩展为“推免”。BM25 匹配关键词、数字和条款号，BGE 与 Milvus 召回语义相近的条款。RRF 合并各路排名后，服务从 MongoDB 取回本部门的有效原文，再用 CrossEncoder 重排。[检索实现](src/retrieval.mjs)
+**检索与引用。** Harness 先校验用户身份和部门权限。pi Agent Runtime 结合术语表和会话实体改写查询，例如将“保研”扩展为“推免”。BM25 匹配关键词、数字和条款号，BGE 与 Milvus 召回语义相近的条款。RRF 合并各路排名后，服务从 MongoDB 取回本部门的有效原文，再用 CrossEncoder 重排。[检索实现](luojia/retrieval.py)
 
-**答案复核。** pi 从候选证据中选择可以直接回答问题的条款，并独立复核其相关性和支撑性。Harness 校验引用 ID 和生效状态，然后按原文渲染答案，随引用返回来源与 SHA-256。证据不足时返回 `insufficient_evidence`。向量服务不可用时改用 BM25，降级原因记录在响应的 `degraded` 字段中。[问答编排](src/harness.mjs) · [制度版本管理](src/facts.mjs)
+**答案复核。** pi 从候选证据中选择可以直接回答问题的条款，并独立复核其相关性和支撑性。Harness 校验引用 ID 和生效状态，然后按原文渲染答案，随引用返回来源与 SHA-256。证据不足时返回 `insufficient_evidence`。向量服务不可用时改用 BM25，降级原因记录在响应的 `degraded` 字段中。[问答编排](luojia/harness.py) · [制度版本管理](luojia/facts.py)
 
-**分层记忆。** Redis 保存当前会话的实体，30 分钟后过期。MongoDB 提供同一会话最近的问题、用户偏好、部门术语与校历，以及已发布的执行策略。构建上下文时按权限、时效、权威级别和预算筛选记忆。答案引用来自现行制度条款。[记忆实现](src/memory.mjs)
+**分层记忆。** Redis 保存当前会话的实体，30 分钟后过期。MongoDB 提供同一会话最近的问题、用户偏好、部门术语与校历，以及已发布的执行策略。构建上下文时按权限、时效、权威级别和预算筛选记忆。答案引用来自现行制度条款。[记忆实现](luojia/memory.py)
 
 ## 反馈与策略发布
 
-用户反馈与复核结果通过 `traceId` 关联。管理员可以从一次纠错追踪到对应的候选策略、逐题回放结果和灰度表现。[策略与发布逻辑](src/evolution.mjs)
+用户反馈与复核结果通过 `traceId` 关联。管理员可以从一次纠错追踪到对应的候选策略、逐题回放结果和灰度表现。[策略与发布逻辑](luojia/evolution.py)
 
 1. **归因。** pi 分析复核失败、点踩、纠错和追问，将原因归为检索、意图、生成或知识缺口，生成 Skill、Hook 或 Rule 候选。可执行动作包括扩展查询词、调整 top-k、切换回答模板、引入校历约束和设置最少证据数。
 2. **回放。** 稳定策略与候选策略分别回答 4 个同意图、由管理员标注的历史问题，逐题比较实际引用与预期引用。候选策略须至少纠正一例，并保留原本答对的全部用例，才能进入灰度。
@@ -100,6 +110,6 @@ flowchart LR
 
 | 命令 | 验证内容 |
 | --- | --- |
-| `npm test` | 无需外部服务，覆盖部门隔离、换版期间的引用校验、检索降级与策略执行。 |
-| `npm run test:live` | 使用已配置的数据库、检索模型与模型 API，通过 HTTP 验证制度换版、问答引用、反馈去重和候选生成。 |
-| `node --env-file=.env test/release-live.mjs` | 使用 MongoDB 和受控模型输出，验证历史回放、灰度晋级及自动回滚。 |
+| `python -m unittest discover -s tests` | 无需外部服务，覆盖部门隔离、换版期间的引用校验、检索降级与策略执行。 |
+| `python -m tests.live` | 使用已配置的数据库、检索模型与模型 API，通过 HTTP 验证制度换版、问答引用、反馈去重和候选生成。 |
+| `python -m tests.release_live` | 使用 MongoDB 和受控模型输出，验证历史回放、灰度晋级及自动回滚。 |
