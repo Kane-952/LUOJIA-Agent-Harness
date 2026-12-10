@@ -1,28 +1,46 @@
 # LUOJIA Agent Harness
 
-LUOJIA 是面向校内制度的问答服务。学生可以按部门查询办理条件、材料、期限和联系方式，答案附有现行制度的原文、条款号和版本。部门管理员可以沿一次问答的执行记录查看命中了哪些条款，并用已标注的问题检验新的检索策略。
+**English** · [简体中文](README.zh-CN.md)
 
-> **问**　课程登记的咨询分机是多少？
+LUOJIA helps students find eligibility rules, required documents, deadlines and contact details in university policies. Each verified answer quotes the clause in force for the requested department and gives its number, policy version and source. Department administrators can see which clauses a search returned and test retrieval changes against questions they have labeled.
+
+> **Which extension should I call about course registration?**
 >
-> **答**　课程登记的咨询分机为 3208。〔示例学院课程登记办法（虚构） 第一条〕
+> “The course registration extension is **3208**.” (Sample College Course Registration Policy, Article 1, translated from Chinese.)
 
-仓库中的两份示例制度把咨询分机从 `3101` 调整为 `3208`。发布 v2 后，即使向量检索仍命中 v1，服务也会从 MongoDB 读取当前有效条款，并在返回答案前再次核对版本。[示例制度 v1](examples/policy-v1.json) · [示例制度 v2](examples/policy-v2.json)
+The sample policy lists extension `3101` in v1 and `3208` in v2. Vector search can still surface v1 after the update. LUOJIA filters the search results against the active policy in MongoDB and checks the selected clause again before returning it. [Sample policy v1](examples/policy-v1.json) · [Sample policy v2](examples/policy-v2.json)
 
-## 快速开始
+[Quick start](#quick-start) · [Feedback and strategy releases](#feedback-and-strategy-releases) · [HTTP API](#http-api) · [Tests](#tests)
 
-问答 API、检索、制度版本管理和反馈发布由 Python/FastAPI 实现。调用模型时，Python 通过标准输入输出连接 pi SDK，各节点的提示词、输出校验和超时控制由 Python 管理。[问答入口](luojia/api.py) · [pi 适配器](runtime/pi.mjs)
+## How LUOJIA answers a question
 
-在仓库根目录运行以下命令。需要 Python 3.10+、Node.js 22.19+ 和支持 Chat Completions 的模型 API。
+```mermaid
+flowchart LR
+    I["Classify intent"] --> W["Rewrite query"] --> R["Retrieve clauses"]
+    R --> A["Select clauses"] --> V["Verify evidence and version"]
+```
 
-### 1. 配置服务与身份
+Python and FastAPI handle requests, retrieval, policy versions and strategy releases. For each model call, Python sends JSON to the Node.js pi SDK adapter over standard input and reads the response from standard output. Python manages the prompts, validates the responses and enforces a timeout for each stage. [API routes](luojia/api.py) · [Python runtime](luojia/runtime.py) · [pi SDK adapter](runtime/pi.mjs)
 
-创建 Python 虚拟环境。
+**Retrieval.** The harness checks the caller’s department access before searching. The query rewrite uses session context and a glossary to connect student shorthand such as 保研 with the formal term 推免 (graduate admission by recommendation). BM25 finds matches for keywords, numbers and article references. BGE embeddings and Milvus find clauses with similar meanings. Reciprocal rank fusion combines the result lists, MongoDB supplies the active clauses, and a cross-encoder reranks them. If vector search is unavailable, retrieval continues with BM25 and records `vector_unavailable` in the response’s `degraded` field. [Retrieval implementation](luojia/retrieval.py)
+
+**Verification.** One model call selects clause IDs. A separate call checks whether the clauses directly answer the question. The harness validates the IDs and checks that every cited clause is still in force. It then quotes the original text and includes the source’s SHA-256 hash with each citation. If the evidence fails these checks, the API returns `insufficient_evidence`. [Answer pipeline](luojia/harness.py) · [Policy versioning](luojia/facts.py)
+
+**Memory.** Redis keeps entities mentioned in a session for 30 minutes. MongoDB stores recent questions, user preferences, department glossaries and academic calendars, along with released strategies. The harness builds context from the records the caller can access, filters expired entries and prioritizes the rest by authority and recency within a size limit. [Memory implementation](luojia/memory.py)
+
+## Quick start
+
+Use Python 3.10+, Node.js 22.19+ and a model endpoint compatible with the OpenAI Chat Completions API. The local database setup uses Docker Compose.
+
+### 1. Configure the service and create a demo identity
 
 ```sh
+git clone https://github.com/Kane-952/LUOJIA-Agent-Harness.git
+cd LUOJIA-Agent-Harness
 python -m venv .venv
 ```
 
-在 Windows PowerShell 中运行 `.\.venv\Scripts\Activate.ps1`，在 Linux 的 Bash 中运行 `source .venv/bin/activate`。安装主服务依赖与 pi SDK，然后生成访问身份。
+Activate the environment with `source .venv/bin/activate` in Bash or `.\.venv\Scripts\Activate.ps1` in PowerShell. From the repository root, run the following commands.
 
 ```sh
 python -m pip install -r requirements.txt
@@ -31,85 +49,102 @@ cp .env.example .env
 python examples/identity.py
 ```
 
-脚本生成一个可访问 `academic` 部门的演示管理员身份。用输出的 `PRINCIPALS_JSON=...` 替换 `.env` 中的同名配置，保留 Bearer token 用于调用接口。按模型服务商提供的值填写 `PI_BASE_URL`、`PI_MODEL` 和 `PI_API_KEY`。[配置模板](.env.example)
+The script creates a demo administrator for the `academic` department. Replace the `PRINCIPALS_JSON` line in `.env` with the line printed by the script. Keep the bearer token for API requests. Set `PI_BASE_URL`, `PI_MODEL` and `PI_API_KEY` to your provider’s values. [Configuration template](.env.example)
 
-### 2. 启动数据库与检索模型
+### 2. Start the databases, retrieval models and API
+
+Start MongoDB, Redis and Milvus Lite. If you already run these services, set `MONGO_URL`, `REDIS_URL` and `MILVUS_ADDRESS` in `.env` and skip this command.
 
 ```sh
 docker compose up -d --build
 ```
 
-Compose 启动 MongoDB、Redis 和 Milvus Lite。使用已有数据库时，可直接在 `.env` 中设置 `MONGO_URL`、`REDIS_URL` 和 `MILVUS_ADDRESS`，跳过 Compose。
-
-在已激活的虚拟环境中启动检索模型服务。首次运行会下载 BGE 编码器和 CrossEncoder 重排模型。
+Start the retrieval model service in the active environment. On its first run, it downloads the BGE encoder and the cross-encoder reranker.
 
 ```sh
 python -m pip install -r models/requirements.txt
 python -m uvicorn models.service:app --host 127.0.0.1 --port 8763
 ```
 
-在另一个终端激活同一虚拟环境，执行 `python -m luojia`，问答 API 默认监听 `http://127.0.0.1:8787`。
+In a second terminal, activate the same environment and start the API from the repository root. It listens at `http://127.0.0.1:8787` by default.
 
-### 3. 发布制度并提问
+```sh
+python -m luojia
+```
 
-以下 PowerShell 示例在空的演示库中依次发布 v1 和 v2，再查询当前咨询分机。
+### 3. Publish both policy versions and ask a question
+
+Use an empty demo database for this example. In a third terminal, activate the environment at the repository root. Publish v1 followed by v2, then ask the sample question in Chinese (“Which extension should I call about course registration?”).
+
+**Bash**
+
+```bash
+api=http://127.0.0.1:8787
+read -rsp 'Bearer token: ' token
+echo
+
+for file in examples/policy-v1.json examples/policy-v2.json; do
+  curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    --data-binary "@$file" "$api/admin/policies"
+  echo
+done
+
+curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  --data-binary '{"department":"academic","session":"demo","question":"课程登记的咨询分机是多少？"}' \
+  "$api/ask" | python -m json.tool --no-ensure-ascii
+```
+
+<details>
+<summary>PowerShell</summary>
 
 ```powershell
 $api = 'http://127.0.0.1:8787'
-$headers = @{ Authorization = 'Bearer ' + (Read-Host 'Bearer token') }
+$post = @{
+    Method = 'Post'
+    Headers = @{ Authorization = 'Bearer ' + (Read-Host 'Bearer token') }
+    ContentType = 'application/json; charset=utf-8'
+}
 
 foreach ($file in 'examples/policy-v1.json', 'examples/policy-v2.json') {
-    Invoke-RestMethod "$api/admin/policies" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -InFile $file
+    Invoke-RestMethod @post -Uri "$api/admin/policies" -InFile $file
 }
 
 $question = '{"department":"academic","session":"demo","question":"课程登记的咨询分机是多少？"}'
-$reply = Invoke-RestMethod "$api/ask" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($question))
-$reply.answer
-$reply.citations | Select-Object version, number, source
+$reply = Invoke-RestMethod @post -Uri "$api/ask" -Body ([Text.Encoding]::UTF8.GetBytes($question))
+$reply | Format-List status, answer, traceId
+$reply.citations | Format-Table version, number, source
 ```
 
-预期引用为 `v2` 的第一条，来源为 `示例制度汇编/课程登记/v2`。响应中的 `traceId` 可用于查询实际检索词、候选条款和复核结果。
+</details>
 
-## 问答架构
+A successful response has status `verified` and quotes extension **3208**. Its citation identifies version `v2`, article `第一条` (Article 1) and source `示例制度汇编/课程登记/v2`. Use the returned `traceId` with `GET /admin/trace?id=…` to inspect the search queries, candidate clause IDs and verification result.
 
-```mermaid
-flowchart LR
-    I["Intent<br/>识别意图"] --> W["Rewrite<br/>改写查询"] --> R["Retrieval<br/>混合检索"]
-    R --> A["Answer<br/>选择条款"] --> V["Verify<br/>复核与版本校验"]
-```
+## Feedback and strategy releases
 
-**检索与引用。** Harness 先校验用户身份和部门权限。pi Agent Runtime 结合术语表和会话实体改写查询，例如将“保研”扩展为“推免”。BM25 匹配关键词、数字和条款号，BGE 与 Milvus 召回语义相近的条款。RRF 合并各路排名后，服务从 MongoDB 取回本部门的有效原文，再用 CrossEncoder 重排。[检索实现](luojia/retrieval.py)
+Each feedback event links to the original question and verification result through its `traceId`. An administrator can follow a correction through to the proposed change, the replay results and the rollout decision. [Strategy and release logic](luojia/evolution.py)
 
-**答案复核。** pi 从候选证据中选择可以直接回答问题的条款，并独立复核其相关性和支撑性。Harness 校验引用 ID 和生效状态，然后按原文渲染答案，随引用返回来源与 SHA-256。证据不足时返回 `insufficient_evidence`。向量服务不可用时改用 BM25，降级原因记录在响应的 `degraded` 字段中。[问答编排](luojia/harness.py) · [制度版本管理](luojia/facts.py)
-
-**分层记忆。** Redis 保存当前会话的实体，30 分钟后过期。MongoDB 提供同一会话最近的问题、用户偏好、部门术语与校历，以及已发布的执行策略。构建上下文时按权限、时效、权威级别和预算筛选记忆。答案引用来自现行制度条款。[记忆实现](luojia/memory.py)
-
-## 反馈与策略发布
-
-用户反馈与复核结果通过 `traceId` 关联。管理员可以从一次纠错追踪到对应的候选策略、逐题回放结果和灰度表现。[策略与发布逻辑](luojia/evolution.py)
-
-1. **归因。** pi 分析复核失败、点踩、纠错和追问，将原因归为检索、意图、生成或知识缺口，生成 Skill、Hook 或 Rule 候选。可执行动作包括扩展查询词、调整 top-k、切换回答模板、引入校历约束和设置最少证据数。
-2. **回放。** 稳定策略与候选策略分别回答 4 个同意图、由管理员标注的历史问题，逐题比较实际引用与预期引用。候选策略须至少纠正一例，并保留原本答对的全部用例，才能进入灰度。
-3. **发布与回滚。** 默认按发布 ID 和用户 ID 的稳定哈希向 20% 的用户分配候选策略。两组各积累至少 20 次请求后比较成功率，即复核通过且未收到点踩或纠错的请求占比。灰度组低于 75% 或落后对照组超过 5 个百分点时回滚。达到 75% 且追平或超过对照组时晋级。
+1. **Propose a change.** After a failed verification, dislike, correction or follow-up, the model attributes the issue to retrieval, intent classification, answer generation or a knowledge gap. It proposes a `Skill`, `Hook` or `Rule` that can add search terms, adjust how many clauses to retrieve, switch answer templates, apply an academic calendar constraint or set a minimum evidence count.
+2. **Replay labeled questions.** The stable and candidate strategies each answer the same four administrator-labeled questions with the candidate’s target intent. The harness compares the returned clause IDs with the expected set for each question. To advance, the candidate must fix at least one missed case and preserve every case the stable strategy got right.
+3. **Run a canary rollout.** For the target intent, a stable hash of the release and user IDs assigns 20% of users to the candidate by default. Once each group has at least 20 requests, the harness compares success rates. A request counts as successful when it passes verification and receives neither a dislike nor a correction. The harness promotes the candidate if its success rate reaches at least 75% and matches or exceeds the control rate. It rolls back the candidate if its rate falls below 75% or trails the control by more than five percentage points. Otherwise, the trial continues.
 
 ## HTTP API
 
-所有请求均使用 `Authorization: Bearer <token>`。管理员操作也受部门权限约束。
+Every request uses `Authorization: Bearer <token>`. Administrative operations also require access to the department in question.
 
-| 接口 | 用途 |
+| Endpoint | What it does |
 | --- | --- |
-| `POST /ask` | 提交 `department`、`session`、`question`，获取答案、引用和 `traceId`。 |
-| `POST /feedback` | 为本人问答提交点赞、点踩、纠错、追问或复制事件，以 `eventId` 去重。 |
-| `POST /memory` | 保存个人偏好，或由管理员维护部门术语、FAQ 和校历。 |
-| `POST /admin/policies` | 发布制度。首次发布时 `previous` 为 `null`，后续发布时填写当前版本号。 |
-| `POST /admin/labels` | 用 `traceId` 和 `expected` 标注预期条款 ID，应拒答的问题使用空数组。 |
-| `GET /admin/trace?id=…` | 查看一次问答的检索词、证据、节点耗时、策略分组与反馈。 |
-| `GET /admin/strategy?department=…` | 查看候选策略、配对回放、发布记录和分版本成功率。 |
+| `POST /ask` | Submit `department`, `session` and `question`. The response includes the answer, citations and `traceId`. |
+| `POST /feedback` | Record a like, dislike, correction, follow-up or copy event for your own question. The API deduplicates events by `eventId`. |
+| `POST /memory` | Save a personal preference. Department administrators can also maintain glossary entries, FAQs and academic calendars. |
+| `POST /admin/policies` | Publish a policy version. Set `previous` to `null` for the first version and to the current version ID for an update. |
+| `POST /admin/labels` | Label a question by `traceId`. Set `expected` to the correct clause IDs, or to `[]` when the question should go unanswered. |
+| `GET /admin/trace?id=…` | Inspect a question’s search queries, evidence IDs, stage timings, rollout group and feedback. |
+| `GET /admin/strategy?department=…` | Inspect candidates, paired replay results, release history and success rates by strategy version. |
 
-## 测试
+## Tests
 
-| 命令 | 验证内容 |
+| Command | What it checks |
 | --- | --- |
-| `python -m unittest discover -s tests` | 无需外部服务，覆盖部门隔离、换版期间的引用校验、检索降级与策略执行。 |
-| `python -m tests.live` | 使用已配置的数据库、检索模型与模型 API，通过 HTTP 验证制度换版、问答引用、反馈去重和候选生成。 |
-| `python -m tests.release_live` | 使用 MongoDB 和受控模型输出，验证历史回放、灰度晋级及自动回滚。 |
+| `python -m unittest discover -s tests` | Checks department access, citation validity during a policy update, retrieval fallback and strategy execution. Runs without external services. |
+| `python -m tests.live` | Uses the configured databases, retrieval models and model API to exercise policy updates, citations, feedback deduplication and candidate creation over HTTP. |
+| `python -m tests.release_live` | Uses MongoDB and deterministic model outputs to exercise paired replay, canary promotion and automatic rollback. |
